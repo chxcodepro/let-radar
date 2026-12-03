@@ -58,7 +58,13 @@ def setup_logging(buf: collections.deque) -> None:
     mh.setFormatter(fmt)
     root.addHandler(fh)
     root.addHandler(mh)
-    if sys.stderr is not None:
+    # 写日志出错（比如控制台是 GBK、消息里有 £）只能丢掉这一条，绝不能把异常抛回业务代码
+    logging.raiseExceptions = False
+    if sys.stderr is not None and not getattr(sys, "frozen", False):
+        try:
+            sys.stderr.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
         sh = logging.StreamHandler()
         sh.setFormatter(fmt)
         root.addHandler(sh)

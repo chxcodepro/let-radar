@@ -20,7 +20,7 @@ from urllib.parse import urljoin
 from . import lethtml
 from .ai import AIError, Analyzer, should_push
 from .config import Config
-from .fetch import Blocked, LetClient, NeedLogin
+from .fetch import Blocked, LetClient, NeedLogin, Unreachable
 from .paths import LET_BASE
 from .stock import VERDICT_TEXT, order_links, qty_of
 from .store import Store, now_iso
@@ -96,6 +96,9 @@ class Watcher(threading.Thread):
         except Blocked as e:
             self.status["error"] = f"LowEndTalk 暂时拒绝访问（{e}），稍后自动重试"
             log.warning(self.status["error"])
+        except Unreachable as e:  # 论坛那边的临时故障：一行警告，不打整段堆栈
+            self.status["error"] = f"LowEndTalk 暂时连不上（{e}），下一轮自动重试"
+            log.warning(self.status["error"])
         except Exception as e:
             self.status["error"] = f"检查帖子出错：{type(e).__name__}: {e}"
             log.exception("检查帖子出错")
@@ -129,7 +132,7 @@ class Watcher(threading.Thread):
         except Blocked:
             raise
         except Exception as e:
-            log.warning("Offers RSS 读取失败（靠列表页兜底）：%s", e)
+            log.warning("Offers RSS 读取失败（靠列表页兜底）：%s", str(e)[:160])
 
         listed: dict[int, dict] = {}
         for it in lethtml.parse_listing(self.client.get("/categories/offers")):

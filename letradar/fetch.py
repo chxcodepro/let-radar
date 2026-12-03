@@ -17,6 +17,19 @@ class Blocked(Exception):
     """被 Cloudflare 拦截或限流（403 / 429 / 503），过一会儿自动重试。"""
 
 
+class Unreachable(Exception):
+    """LowEndTalk 暂时连不上：超时、连接被断、Cloudflare 回源失败（HTTP 5xx）。重试过了，下一轮再试。"""
+
+
+TRANSIENT_HTTP = {500, 502, 504, 520, 521, 522, 523, 524, 525, 526, 527}
+_CURL_TEXT = {6: "域名解析失败", 7: "连不上服务器", 28: "连接超时", 35: "SSL 握手被断开", 52: "服务器没有返回内容", 55: "发送数据失败", 56: "接收数据失败"}
+
+
+def _net_reason(e: Exception) -> str:
+    code = getattr(e, "code", None)
+    return _CURL_TEXT.get(code, f"{type(e).__name__}") if code else type(e).__name__
+
+
 class NeedLogin(Exception):
     """页面要登录才能看。"""
 
@@ -31,6 +44,7 @@ class LetClient:
         self._backoff_until = 0.0
         self._step = 0
         self.requests = 0
+        self.retry_delays = (3.0, 8.0)  # 临时错误重试前等多久（测试里改成 0）
 
     def _sess(self):
         if self._session is None:
@@ -46,13 +60,24 @@ class LetClient:
             wait = self._last + self.min_interval - now
             if wait > 0:
                 time.sleep(wait + random.uniform(0, 0.3))
-            self._last = time.monotonic()
-            self.requests += 1
-            try:
-                r = self._sess().get(url, timeout=self.timeout, allow_redirects=True)
-            except Exception:
-                self._session = None  # 连接出问题换个新会话
-                raise
+            r, why = None, ""
+            for attempt in range(len(self.retry_delays) + 1):
+                if attempt:
+                    time.sleep(self.retry_delays[attempt - 1])
+                self._last = time.monotonic()
+                self.requests += 1
+                try:
+                    r = self._sess().get(url, timeout=self.timeout, allow_redirects=True)
+                except Exception as e:
+                    self._session = None  # 连接出问题换个新会话
+                    r, why = None, _net_reason(e)
+                    continue
+                if r.status_code in TRANSIENT_HTTP:
+                    why = f"HTTP {r.status_code}" + ("，Cloudflare 连不上论坛服务器" if r.status_code >= 520 else "")
+                    continue
+                break
+            if r is None or r.status_code in TRANSIENT_HTTP:
+                raise Unreachable(f"{why}，重试 {len(self.retry_delays)} 次都没成功")
         if r.status_code in (403, 429, 503):
             self._step = min(self._step + 1, 6)
             self._backoff_until = time.monotonic() + 30 * 2 ** (self._step - 1)

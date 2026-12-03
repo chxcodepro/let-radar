@@ -55,7 +55,7 @@ def parse_json(text: str) -> dict:
                 return v
         except ValueError:
             pass
-    raise AIError(f"AI 没按要求返回 JSON：{text[:120]}")
+    raise AIError(f"AI 没按要求返回 JSON：{' '.join(text.split())[:100] or '（内容为空）'}")
 
 
 def normalize(v: dict) -> dict:
@@ -241,12 +241,27 @@ class Analyzer:
             "messages": [{"role": "system", "content": PROMPT},
                          {"role": "user", "content": f"来源：{source}\n帖子标题：{title}\n作者：{author}\n\n正文：\n{text}"}],
             "temperature": 0.1,
-            "max_tokens": 1200,
+            # 推理模型的思考过程也算在 max_tokens 里，给小了会在思考中途截断、正文为空
+            "max_tokens": 4096,
             "response_format": {"type": "json_object"},
         }
-        r = chat(str(self.cfg.get("ai_base_url") or ""), str(self.cfg.get("ai_api_key") or ""), req)
+        base, key = str(self.cfg.get("ai_base_url") or ""), str(self.cfg.get("ai_api_key") or "")
+        content, finish = self._ask(base, key, req)
+        if finish == "length" or not content.strip():
+            req.pop("max_tokens", None)
+            req.pop("max_completion_tokens", None)
+            log.info("AI 输出被截断（%s），不限输出长度再要一次", "思考用完了额度" if not content.strip() else "长度不够")
+            content, finish = self._ask(base, key, req)
+            if finish == "length" or not content.strip():
+                raise AIError("AI 的输出被截断了：模型思考太长、用完了输出额度，换个不带思考的模型会更稳")
+        return normalize(parse_json(content))
+
+    @staticmethod
+    def _ask(base: str, key: str, req: dict) -> tuple[str, str]:
+        r = chat(base, key, req)
         try:
-            msg = r.json()["choices"][0]["message"]
+            choice = r.json()["choices"][0]
+            msg = choice.get("message") or {}
         except Exception as e:
             raise AIError(f"AI 接口返回的格式看不懂：{r.text[:150]}") from e
-        return normalize(parse_json(msg.get("content") or ""))
+        return str(msg.get("content") or ""), str(choice.get("finish_reason") or "")

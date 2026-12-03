@@ -81,6 +81,12 @@ python -m venv .venv
 | `letradar/ai.py` | 提示词、调用 OpenAI 兼容接口、解析结果 |
 | `letradar/app.py`, `tray.py`, `notify.py` | 窗口（pywebview / WebView2）、托盘、Windows 通知 |
 | `letradar/webapi.py`, `web/` | 窗口里的界面和给它的接口 |
-| `legacy/` | 以前的 Docker 网页面板版本，已停用 |
 
-界面用了 Noto Serif SC（SIL OFL 1.1，许可证在 `letradar/web/fonts/OFL.txt`）。
+## 许可证
+
+本项目用 [MIT 许可证](LICENSE)。
+
+用到的第三方内容：
+
+- 界面字体 Noto Serif SC：SIL OFL 1.1，许可证在 `letradar/web/fonts/OFL.txt`。
+- 内置的过盾服务 [sarperavci/CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping)：MIT，许可证在 `licenses/`。

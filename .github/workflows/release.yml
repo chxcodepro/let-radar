@@ -1,0 +1,104 @@
+# 打包和发布：在 GitHub 的 Windows 机器上跑测试、打单文件便携版和文件夹版、编译安装包。
+# - 手动运行（Actions 页面点 Run workflow）：只产出可以下载的测试包（Artifacts），不发布。
+# - 推送 v 开头的 tag（比如 v2.0.2）：tag 必须和 letradar/__init__.py 里的版本号一致，然后自动发布 Release。
+name: 打包和发布
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      # Inno Setup 7.1.1 官方安装包（jrsoftware/issrc 的 GitHub Release），下载后核对 SHA256
+      INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
+      INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: 装依赖
+        run: python -m pip install -r requirements.txt
+
+      - name: 跑测试
+        run: python -m pytest -q
+
+      - name: 读版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $v = python -c "import letradar; print(letradar.__version__)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "tag $env:GITHUB_REF_NAME 和代码里的版本号 $v 对不上"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: 打包（单文件便携版 + 文件夹版）
+        run: python tools/build.py --all
+
+      - name: 装 Inno Setup
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest $env:INNO_URL -OutFile $f
+          $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:INNO_SHA256) { throw "Inno Setup 安装包的 SHA256 不对：$h" }
+          $dir = Join-Path $env:RUNNER_TEMP 'inno'
+          Start-Process $f -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$dir" -Wait
+          if (-not (Test-Path (Join-Path $dir 'ISCC.exe'))) { Get-ChildItem $dir; throw "没找到 ISCC.exe" }
+          $dir >> $env:GITHUB_PATH
+
+      - name: 编译安装包
+        run: ISCC.exe /DMyAppVersion=${{ steps.ver.outputs.version }} installer\LetRadar.iss
+
+      - name: 算 SHA256
+        shell: pwsh
+        run: |
+          Get-FileHash dist\LetRadar.exe, dist\LetRadar-*-setup.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Tee-Object -FilePath dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LetRadar-${{ steps.ver.outputs.version }}
+          path: |
+            dist/LetRadar.exe
+            dist/LetRadar-*-setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: 发布 Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $setup = (Get-Item dist\LetRadar-*-setup.exe).FullName
+          $files = @($setup, 'dist\LetRadar.exe', 'dist\SHA256SUMS.txt')
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # 已经手动建好了 Release（写了说明）：只上传文件
+            gh release upload $tag @files --clobber
+          } else {
+            $notes = @(
+              "- 安装版：``$(Split-Path $setup -Leaf)``，只给当前用户装、不要管理员权限，设置和记录放在安装目录的 data 文件夹里",
+              "- 便携版：``LetRadar.exe``，放哪儿都能直接运行，数据放在 exe 旁边的 data 文件夹里",
+              "",
+              "SHA256：",
+              '```',
+              (Get-Content dist\SHA256SUMS.txt -Raw).Trim(),
+              '```'
+            ) -join "`n"
+            gh release create $tag @files --title "LET 优惠雷达 $tag" --notes $notes --generate-notes
+          }

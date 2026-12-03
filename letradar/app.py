@@ -9,6 +9,7 @@ import logging
 import os
 import socket
 import sys
+import tempfile
 import threading
 from logging.handlers import RotatingFileHandler
 
@@ -19,7 +20,7 @@ from .ai import Analyzer
 from .config import Config
 from .fetch import LetClient
 from .notify import Notifier
-from .paths import APP_NAME, AUMID, DISPLAY_NAME, data_dir
+from .paths import APP_NAME, AUMID, DISPLAY_NAME, data_dir, migrate_legacy, tmp_dir
 from .bypass_builtin import BuiltinBypass
 from .stock import StockChecker
 from .store import Store
@@ -30,7 +31,9 @@ from .webapi import Api
 log = logging.getLogger("letradar")
 
 # 单实例按数据目录区分：平时只有一个；用 LETRADAR_HOME 指到别的目录（测试）时互不影响
-_INST = APP_NAME + ("." + hashlib.md5(str(data_dir()).lower().encode()).hexdigest()[:8] if os.environ.get("LETRADAR_HOME") else "")
+#（LETRADAR_INSTANCE 也能直接指定，用来在你开着的那份旁边试跑打包好的程序）
+_INST = os.environ.get("LETRADAR_INSTANCE") or (
+    APP_NAME + ("." + hashlib.md5(str(data_dir()).lower().encode()).hexdigest()[:8] if os.environ.get("LETRADAR_HOME") else ""))
 MUTEX_NAME = f"Local\\{_INST}.Instance"
 SHOW_EVENT = f"Local\\{_INST}.Show"
 WEB_DIR = __import__("pathlib").Path(__file__).resolve().parent / "web"
@@ -116,6 +119,12 @@ class App:
         self.log_lines: collections.deque = collections.deque(maxlen=400)
         setup_logging(self.log_lines)
         log.info("%s %s 启动，数据目录：%s", DISPLAY_NAME, __version__, data_dir())
+        try:
+            moved = migrate_legacy()
+            if moved:
+                log.info("已把旧版数据（%s）复制到新的数据目录；旧目录没动，确认无误后可以自己删掉", "、".join(moved))
+        except Exception:
+            log.exception("复制旧版数据失败，这次从空白设置开始")
         self.version = 0  # 记录有变化就加 1，网页据此决定要不要重新拉列表
         self.cfg = Config()
         self.store = Store()
@@ -129,11 +138,13 @@ class App:
         self.watcher = Watcher(self.cfg, self.store, self.client, self.analyzer, self.notifier, emit=self._emit, stock=self.stock)
         self.api = Api(self)
         self.quitting = False
-        try:
-            if autostart.refresh():
-                log.info("程序换了位置，已更新开机自启的路径")
-        except OSError:
-            log.exception("检查开机自启失败")
+        # 试跑的副本（指定了 LETRADAR_HOME / LETRADAR_INSTANCE）不能把开机自启改成指向自己
+        if not (os.environ.get("LETRADAR_HOME") or os.environ.get("LETRADAR_INSTANCE")):
+            try:
+                if autostart.refresh():
+                    log.info("程序换了位置，已更新开机自启的路径")
+            except OSError:
+                log.exception("检查开机自启失败")
         show = not self.cfg.ai_ready() or not (args.tray or self.cfg.get("start_minimized"))
         self.window = webview.create_window(
             DISPLAY_NAME, url=str(WEB_DIR / "index.html"), js_api=self.api, width=1280, height=820, min_size=(900, 600),
@@ -225,6 +236,17 @@ class App:
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(data_dir() / "webview"), http_port=pick_port())
 
 
+def use_private_temp() -> None:
+    """临时文件（过盾浏览器的临时配置目录等）放进 数据目录\\tmp，不落到 C 盘的 %TEMP%。
+    之后启动的子进程（浏览器、WebView2）也继承这个 TEMP。"""
+    try:
+        t = str(tmp_dir())
+    except OSError:
+        return
+    os.environ["TEMP"] = os.environ["TMP"] = t
+    tempfile.tempdir = t
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog=APP_NAME)
     parser.add_argument("--tray", action="store_true", help="启动后只缩在托盘里（开机自启用）")
@@ -234,6 +256,7 @@ def main() -> None:
     if inst.already:
         inst.signal_existing()
         return
+    use_private_temp()
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(AUMID)
     except Exception:

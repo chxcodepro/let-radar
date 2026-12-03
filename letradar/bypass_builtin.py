@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import socket
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -58,6 +60,22 @@ def cleanup_orphans() -> int:
     return killed
 
 
+def cleanup_profiles() -> int:
+    """删掉崩溃后留下的 cfb-brave- 临时配置目录。只在临时目录是本程序自己的（数据目录\\tmp）时才清，
+    系统的 %TEMP% 里可能有别人（单独跑的过盾服务）正在用的，不碰。返回删了几个。"""
+    from .paths import data_dir
+
+    tmp = Path(tempfile.gettempdir()).resolve()
+    if not tmp.is_relative_to(data_dir().resolve()):
+        return 0
+    n = 0
+    for d in tmp.glob(PROFILE_MARK + "*"):
+        if d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
+            n += not d.exists()
+    return n
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -96,6 +114,7 @@ class BuiltinBypass:
         if not browser:
             return "没找到 Brave / Chrome / Edge，用不了"
         cleanup_orphans()
+        cleanup_profiles()
         # 这些设置在导入时读取，必须先设好
         os.environ.update(CF_BROWSER_PATH=browser, CF_HEADLESS="true", CF_BROWSERS="1", CF_CACHE_ENABLED="false")
         import uvicorn

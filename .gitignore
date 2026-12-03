@@ -16,3 +16,6 @@ __pycache__/
 /assets/
 /PRODUCT.md
 /.tmp/
+
+# 源码运行时的数据目录（程序目录\data）
+/data/

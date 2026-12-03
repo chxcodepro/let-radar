@@ -28,7 +28,6 @@ DEFAULTS: dict = {
     # 库存核实：AI 判断是优惠后打开下单链接看有没有货；售罄的不推，推过的 24 小时内复查，补货了再推
     "stock_check": True,
     "stock_recheck": True,
-    # 过盾服务（sarperavci/CloudflareBypassForScraping），可选；被 Cloudflare 拦住的下单页交给它
     # 过盾服务（sarperavci/CloudflareBypassForScraping）已经内置：程序启动时在后台起一个，用本机的 Chrome / Edge 无窗口运行
     "cf_bypass_builtin": True,
     # 想用别处跑的过盾服务时填它的地址（和口令）；填了就不用内置的

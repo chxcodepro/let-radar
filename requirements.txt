@@ -1,0 +1,13 @@
+# 运行
+curl_cffi==0.17.0
+pywebview==6.2.1
+pythonnet==3.2.1
+pystray==0.19.5
+Windows-Toasts==1.4.0
+pillow==13.0.0
+# 内置过盾服务（MIT），锁定到验证过的提交；会带上 DrissionPage、fastapi、uvicorn、pydantic、python-socks
+CloudflareBypassForScraping @ git+https://github.com/sarperavci/CloudflareBypassForScraping@dab3ffbc2198673ef331f6dba388cf6b75edd0a8
+# 打包、测试、做字体子集
+pyinstaller==6.22.3
+pytest==9.2.0
+fonttools==4.69.1

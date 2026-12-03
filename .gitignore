@@ -1,0 +1,17 @@
+# 运行和打包产物
+/.venv/
+/build/
+/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+*.db
+*.db-shm
+*.db-wal
+
+# 只留在本机的：旧版 Docker 面板（含旧数据库）、设计过程文件
+/legacy/
+/.impeccable/
+/assets/
+/PRODUCT.md

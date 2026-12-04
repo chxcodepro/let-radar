@@ -6,6 +6,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["LETRADAR_HOME"] = tempfile.mkdtemp(prefix="letradar-test-")
 
+from letradar.fetch import NotFound  # noqa: E402
 from tests.fakes import FakeAnalyzer, FakeClient, FakeNotifier, FakeStock, ago, comment, listing, page, rss  # noqa: E402
 from letradar.config import Config  # noqa: E402
 from letradar.store import Store  # noqa: E402
@@ -90,11 +91,18 @@ def test_op_reply_in_offer_thread():
     assert w.store.post("c5011")["status"] == "deal" and w.store.post("c5011")["pushed"]
     assert w.store.post("c5012")["status"] == "skipped"
     assert n.shown[0][3] == "楼主回复"
-    # 之后用 getnew 增量拿
+    # 之后按记下的最新评论 ID 增量拿：翻最后一页，只看比 5012 新的
     c.pages["/categories/offers"] = listing([{"id": 200, "title": "HostX VPS", "author": "hostx", "count": 14}])
-    c.pages["/discussion/getnew/200/5012?DeliveryType=VIEW"] = "<ul>" + comment(5020, "hostx", "Flash: 4GB VPS $25/yr") + "</ul>"
+    c.pages["/discussion/200/x/p1"] = page("HostX VPS", [comment(5000 + i, "u", "hi") for i in range(10)] + [
+        comment(5010, "someone", "is this VPS $10 still there?"),
+        comment(5011, "hostx", "Restocked! New plan: 2GB VPS $18/yr"),
+        comment(5012, "hostx", "Thanks everyone"),
+        comment(5020, "hostx", "Flash: 4GB VPS $25/yr"),
+    ])
     w.check_once()
     assert w.store.post("c5020")["pushed"] and len(n.shown) == 2
+    assert w.store.thread(200)["last_comment_id"] == 5020
+    assert not any("getnew" in x for x in c.calls)  # 论坛的 getnew 接口已经 404，不再用
 
 
 def test_megathread_provider_and_staff_only():
@@ -215,7 +223,7 @@ def test_bumped_old_thread_op_reply_not_missed():
     assert "/discussion/50/x/p2" in c.calls and "/discussion/50/x/p1" not in c.calls  # 最后一页就翻到了上次检查之前
     assert w.store.post("c7004")["pushed"] and len(n.shown) == 1
     assert w.store.post("c7002") is None and w.store.post("c7003") is None
-    assert w.store.thread(50)["last_comment_id"] == 7004  # 之后再有回复就走 getnew
+    assert w.store.thread(50)["last_comment_id"] == 7004  # 之后再有回复就按这个 ID 翻页增量拿
 
 
 def test_bumped_old_thread_quiet_since_last_check_not_fetched():
@@ -300,3 +308,86 @@ def test_stock_check_off_and_recheck():
     n_checked = len(st.checked)
     w.recheck_stock()
     assert len(st.checked) == n_checked + 1 and w.store.post("d102")["stock_at"] > "2000"
+
+
+def _thread_with_since(c, w, did=300, author="hostq", count=40, since=6040):
+    """准备一个已经记过最新评论 ID 的帖子（count 条评论，最新的是 since）。"""
+    c.pages["/categories/offers"] = listing([{"id": did, "title": "HostQ VPS", "author": author, "count": count}])
+    w.check_once()  # 基线
+    w.store.update_thread(did, comment_count=count, last_comment_id=since)
+
+
+def test_new_replies_across_pages_since_last_id():
+    """新回复跨了两页：从最后一页往前翻到上次记下的评论为止，两页里楼主的新回复都要看到，再往前的页不翻。"""
+    tmp = tempfile.mkdtemp()
+    w, c, a, n = make(tmp, [])
+    _thread_with_since(c, w, count=40, since=6040)
+    c.pages["/categories/offers"] = listing([{"id": 300, "title": "HostQ VPS", "author": "hostq", "count": 65}])
+    c.pages["/discussion/300/x/p3"] = page("HostQ VPS", [comment(6070 + i, "u", "hi") for i in range(4)] + [
+        comment(6080, "hostq", "Another restock: 4GB VPS $30/yr")])
+    c.pages["/discussion/300/x/p2"] = page("HostQ VPS", [comment(6031 + i, "u", "hi") for i in range(10)] + [
+        comment(6050, "hostq", "New plan 1GB VPS $8/yr")])
+    w.check_once()
+    assert "/discussion/300/x/p1" not in c.calls  # p2 里已经有 ID 不大于 6040 的评论，翻到这就停
+    assert w.store.post("c6050")["pushed"] and w.store.post("c6080")["pushed"] and len(n.shown) == 2
+    assert w.store.thread(300)["last_comment_id"] == 6080 and w.store.thread(300)["comment_count"] == 65
+
+
+def test_last_page_404_steps_back():
+    """评论被删过：按评论数算出的最后一页（p3）不存在，回 404，就往前一页（p2）找新回复。"""
+    tmp = tempfile.mkdtemp()
+    w, c, a, n = make(tmp, [])
+    _thread_with_since(c, w, count=58, since=6058)
+    c.pages["/categories/offers"] = listing([{"id": 300, "title": "HostQ VPS", "author": "hostq", "count": 61}])
+    c.pages["/discussion/300/x/p3"] = NotFound("HTTP 404：/discussion/300/x/p3")
+    c.pages["/discussion/300/x/p2"] = page("HostQ VPS", [comment(6031 + i, "u", "hi") for i in range(28)] + [
+        comment(6090, "hostq", "Restock: 2GB VPS $12/yr")])
+    w.check_once()
+    assert w.store.post("c6090")["pushed"]
+    assert w.store.thread(300)["last_comment_id"] == 6090
+
+
+def test_deleted_thread_skipped_others_still_checked():
+    """一个帖子被删了（每页都 404），同一轮里别的帖子的新回复照样要看，不能整轮出错。"""
+    tmp = tempfile.mkdtemp()
+    w, c, a, n = make(tmp, [])
+    c.pages["/categories/offers"] = listing([
+        {"id": 300, "title": "Gone", "author": "gone", "count": 10},
+        {"id": 400, "title": "HostR VPS", "author": "hostr", "count": 10},
+    ])
+    w.check_once()  # 基线
+    w.store.update_thread(300, comment_count=10, last_comment_id=6010)
+    w.store.update_thread(400, comment_count=10, last_comment_id=7010)
+    c.pages["/categories/offers"] = listing([
+        {"id": 300, "title": "Gone", "author": "gone", "count": 12},
+        {"id": 400, "title": "HostR VPS", "author": "hostr", "count": 11},
+    ])
+    c.pages["/discussion/300/x/p1"] = NotFound("HTTP 404：/discussion/300/x/p1")
+    c.pages["/discussion/400/x/p1"] = page("HostR VPS", [comment(7001 + i, "u", "hi") for i in range(10)] + [
+        comment(7020, "hostr", "Flash: 1GB VPS $6/yr")])
+    w.check_once()
+    assert w.status["error"] == ""
+    assert w.store.post("c7020")["pushed"]
+    assert w.store.thread(300)["comment_count"] == 12  # 被删的帖子不再每轮重试
+
+
+def test_one_thread_error_does_not_stop_the_round():
+    """某个帖子的页面解析 / 请求出了别的错：跳过它（评论数不动，下一轮再试），后面的帖子照常看。"""
+    tmp = tempfile.mkdtemp()
+    w, c, a, n = make(tmp, [])
+    c.pages["/categories/offers"] = listing([
+        {"id": 300, "title": "Flaky", "author": "flaky", "count": 10},
+        {"id": 400, "title": "HostR VPS", "author": "hostr", "count": 10},
+    ])
+    w.check_once()
+    w.store.update_thread(300, comment_count=10, last_comment_id=6010)
+    w.store.update_thread(400, comment_count=10, last_comment_id=7010)
+    c.pages["/categories/offers"] = listing([
+        {"id": 300, "title": "Flaky", "author": "flaky", "count": 11},
+        {"id": 400, "title": "HostR VPS", "author": "hostr", "count": 11},
+    ])
+    c.pages["/discussion/300/x/p1"] = RuntimeError("HTTP 500 之外的怪错误")
+    c.pages["/discussion/400/x/p1"] = page("HostR VPS", [comment(7020, "hostr", "Flash: 1GB VPS $6/yr")])
+    w.check_once()
+    assert w.store.post("c7020")["pushed"]
+    assert w.store.thread(300)["comment_count"] == 10  # 没看成的帖子下一轮再试

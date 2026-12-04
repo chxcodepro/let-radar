@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("LETRADAR_HOME", tempfile.mkdtemp(prefix="letradar-test-"))
 
 from letradar.ai import AIError, Analyzer  # noqa: E402
-from letradar.fetch import LetClient, Unreachable  # noqa: E402
+from letradar.fetch import LetClient, NotFound, Unreachable  # noqa: E402
 
 
 class _Resp:
@@ -49,6 +49,13 @@ def _client(seq):
 def test_transient_errors_are_retried():
     c, s = _client([_Resp(525), _CurlErr("ssl"), _Resp(200, "fine")])
     assert c.get("/categories/offers") == "fine" and s.calls == 3
+
+
+def test_404_is_not_found_and_not_retried():
+    c, s = _client([_Resp(404, "Discussion Not Found")])
+    with pytest.raises(NotFound, match="404"):
+        c.get("/discussion/1/x/p9")
+    assert s.calls == 1
 
 
 def test_still_failing_becomes_unreachable_with_chinese_reason():

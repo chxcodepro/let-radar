@@ -34,6 +34,10 @@ class NeedLogin(Exception):
     """页面要登录才能看。"""
 
 
+class NotFound(RuntimeError):
+    """HTTP 404：帖子被删 / 移走，或者这一页不存在（评论被删过，按评论数算出的最后一页会多出来）。"""
+
+
 class LetClient:
     def __init__(self, min_interval: float = 1.5, timeout: int = 30) -> None:
         self.min_interval = min_interval
@@ -84,6 +88,8 @@ class LetClient:
             raise Blocked(f"HTTP {r.status_code}")
         if "/entry/signin" in str(r.url):
             raise NeedLogin(url)
+        if r.status_code == 404:
+            raise NotFound(f"HTTP 404：{url}")
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}：{url}")
         self._step = 0

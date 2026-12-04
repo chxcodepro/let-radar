@@ -2,8 +2,10 @@
 
 怎么保证不漏：
 - 新帖：Offers 版块 RSS（最近活跃的 100 帖，带一楼全文）+ Offers 列表页；帖子 ID 比上次见过的最大 ID 大就是新帖。
-- 回复：Offers 列表页、全站列表页给出每帖的评论数；评论数涨了就用 /discussion/getnew/{帖子}/{上次最新评论 ID}
-  拿到这之后的全部评论（中间不会跳过）。只看楼主自己的回复（加方案、补货），Megathread 里只看商家和管理员。
+- 回复：Offers 列表页、全站列表页给出每帖的评论数；评论数涨了就从帖子最后一页往前翻，翻到上次记下的最新评论为止
+  （最多翻 MAX_TAIL_PAGES 页）。只看楼主自己的回复（加方案、补货），Megathread 里只看商家和管理员。
+  以前用的 /discussion/getnew/{帖子}/{评论 ID} 接口，2026年12月起论坛对所有帖子都回 404，不再用。
+- 单个帖子出错（被删、页面打不开）只跳过这个帖子，不耽误同一轮里别的帖子。
 - 第一次运行只记下现有帖子和评论数，不推送；电脑关机后再开，会补看关机期间的新帖和回复，
   但超过「只推送 N 小时内」的不再推送。
 """
@@ -20,7 +22,7 @@ from urllib.parse import urljoin
 from . import lethtml
 from .ai import AIError, Analyzer, should_push
 from .config import Config
-from .fetch import Blocked, LetClient, NeedLogin, Unreachable
+from .fetch import Blocked, LetClient, NeedLogin, NotFound, Unreachable
 from .paths import LET_BASE
 from .stock import VERDICT_TEXT, order_links, qty_of
 from .store import Store, now_iso
@@ -33,6 +35,7 @@ PRICE_RE = re.compile(
     r"[$€£¥]\s?\d|\d\s?(?:usd|eur|gbp|cny|rmb)\b|/\s?(?:mo|month|yr|year|annually)\b|\bper\s+(?:month|year)\b|"
     r"\d+\s?%\s?off\b|\bcoupon\b|\bpromo\s*code\b", re.I)
 MAX_TAIL_PAGES = 3
+MAX_MISSING_PAGES = 2  # 评论被删过时，按评论数算出的最后几页可能不存在（404），最多往前退这么多页
 MAX_BUMPED_PER_CHECK = 40  # 长时间关机后再开，一次最多补看这么多个被顶上来的老帖
 CLOCK_SLACK = timedelta(minutes=2)  # 论坛和本机的时钟差
 
@@ -159,10 +162,12 @@ class Watcher(threading.Thread):
                                       kind=it["kind"], comment_count=0 if is_new else it.get("comment_count"),
                                       last_comment_id=0 if is_new else None)
                 if is_new:
-                    fresh = self._new_thread(did, it, rss.get(did))
+                    fresh = self._guarded(did, self._new_thread, did, it, rss.get(did))
+                    if fresh is None:
+                        continue
                     if it.get("comment_count"):
                         if fresh:
-                            self._new_comments(self.store.thread(did), it["comment_count"])
+                            self._guarded(did, self._new_comments, self.store.thread(did), it["comment_count"])
                         else:  # 一楼都已经太旧（长时间关机后再开）：不去拉它的评论，之后有新回复再看
                             self.store.update_thread(did, comment_count=it["comment_count"], last_comment_id=None)
                 elif not first and it.get("comment_count") and self._active_since(it, cutoff):
@@ -171,7 +176,7 @@ class Watcher(threading.Thread):
                     if self._watching(t):
                         if bumped < MAX_BUMPED_PER_CHECK:
                             bumped += 1
-                            self._bumped(t, it["comment_count"], cutoff)
+                            self._guarded(did, self._bumped, t, it["comment_count"], cutoff)
                         else:
                             log.warning("被顶上来的老帖太多，帖子 %s 这次没补看", did)
                 continue
@@ -183,7 +188,7 @@ class Watcher(threading.Thread):
             if t["comment_count"] is None or first:
                 self.store.update_thread(did, comment_count=cnt)
             elif cnt > t["comment_count"] and self._watching(t):
-                self._new_comments(t, cnt)
+                self._guarded(did, self._new_comments, t, cnt)
             elif cnt != t["comment_count"]:
                 self.store.update_thread(did, comment_count=cnt)  # 评论被删了，或这类帖子没在看
 
@@ -194,6 +199,17 @@ class Watcher(threading.Thread):
             self.store.set_meta("baseline_done", now_iso())
             log.info("第一次运行：记下了 %d 个帖子，之后有新帖、新回复才推送", len(listed))
             self.emit("baseline", len(listed))
+
+    def _guarded(self, did: int, fn, *args):
+        """看单个帖子：出错只跳过这个帖子（下一轮再试），不耽误同一轮里别的帖子。
+        被 Cloudflare 拦、论坛连不上这种整站的问题照样往外抛，整轮停下。"""
+        try:
+            return fn(*args)
+        except (Blocked, Unreachable):
+            raise
+        except Exception as e:
+            log.warning("帖子 %s 这次没看成，下一轮再试：%s: %s", did, type(e).__name__, str(e)[:160])
+            return None
 
     def _watching(self, t: dict) -> bool:
         return bool(self.cfg.get("watch_megathread" if t["kind"] == "mega" else "watch_replies"))
@@ -223,9 +239,8 @@ class Watcher(threading.Thread):
         did, since = t["id"], t["last_comment_id"]
         try:
             if since is not None:
-                html = self.client.get(f"/discussion/getnew/{did}/{since}?DeliveryType=VIEW")
-                comments = [c for c in lethtml.parse_comments(html) if c["comment_id"] > since]
-                fresh = comments
+                comments = self._since(did, cnt, since)
+                fresh = [c for c in comments if c["comment_id"] > since]
             else:
                 prev = t["comment_count"] if t["comment_count"] is not None else cnt
                 delta = max(0, cnt - prev)
@@ -233,6 +248,10 @@ class Watcher(threading.Thread):
                 fresh = comments[-delta:] if delta else []
         except NeedLogin:
             log.warning("帖子 %s 要登录才能看，跳过", did)
+            self.store.update_thread(did, comment_count=cnt)
+            return
+        except NotFound:
+            log.warning("帖子 %s 打不开（404，可能被删了或移走了），跳过这次的新回复", did)
             self.store.update_thread(did, comment_count=cnt)
             return
         last = max([since or 0, *(c["comment_id"] for c in comments)])
@@ -249,10 +268,8 @@ class Watcher(threading.Thread):
         """第一次见到、又不是新发的帖子：从最后一页往前翻到 cutoff 之前，把 cutoff 之后发的回复照常判断。"""
         did = t["id"]
         got: dict[int, dict] = {}
-        last_page = lethtml.last_page_for(cnt)
         try:
-            for p in range(last_page, max(0, last_page - MAX_TAIL_PAGES), -1):
-                comments = lethtml.parse_discussion_page(self.client.get(f"/discussion/{did}/x/p{p}"))["comments"]
+            for page_no, comments in self._pages_back(did, cnt):
                 for c in comments:
                     got[c["comment_id"]] = c
                 times = [_parse_time(c.get("created_at")) for c in comments]
@@ -260,6 +277,9 @@ class Watcher(threading.Thread):
                     break
         except NeedLogin:
             log.warning("帖子 %s 要登录才能看，跳过", did)
+            return
+        except NotFound:
+            log.warning("帖子 %s 打不开（404，可能被删了或移走了），跳过", did)
             return
         comments = [got[k] for k in sorted(got)]
         if comments:
@@ -282,13 +302,44 @@ class Watcher(threading.Thread):
     def _tail(self, did: int, cnt: int, delta: int) -> list[dict]:
         """没记过最新评论 ID 的帖子：从最后一页往前翻，拿到最新的 delta 条（至少拿一页，用来记下最新评论 ID）。"""
         got: dict[int, dict] = {}
-        last_page = lethtml.last_page_for(cnt)
-        for p in range(last_page, max(0, last_page - MAX_TAIL_PAGES), -1):
-            for c in lethtml.parse_discussion_page(self.client.get(f"/discussion/{did}/x/p{p}"))["comments"]:
+        for page_no, comments in self._pages_back(did, cnt):
+            for c in comments:
                 got[c["comment_id"]] = c
             if len(got) >= delta:
                 break
         return [got[k] for k in sorted(got)]
+
+    def _since(self, did: int, cnt: int, since: int) -> list[dict]:
+        """记过最新评论 ID 的帖子：从最后一页往前翻，翻到 ID 不大于 since 的评论为止，返回翻到的全部评论（按 ID 排好）。"""
+        got: dict[int, dict] = {}
+        reached = False
+        for page_no, comments in self._pages_back(did, cnt):
+            for c in comments:
+                got[c["comment_id"]] = c
+            if page_no == 1 or not comments or min(c["comment_id"] for c in comments) <= since:
+                reached = True
+                break
+        if not reached:
+            log.info("帖子 %s 上次检查后的新回复超过 %d 页，只看了最新的 %d 页", did, MAX_TAIL_PAGES, MAX_TAIL_PAGES)
+        return [got[k] for k in sorted(got)]
+
+    def _pages_back(self, did: int, cnt: int):
+        """从最后一页往前，一页页给出（页码, 评论列表）（最多 MAX_TAIL_PAGES 页）。
+        评论被删过的话，按评论数算出的最后一页可能不存在（404），就往前退一页再试；第一页也 404 说明帖子没了，抛 NotFound。"""
+        last = lethtml.last_page_for(cnt)
+        pages = missing = 0
+        for p in range(last, 0, -1):
+            try:
+                html = self.client.get(f"/discussion/{did}/x/p{p}")
+            except NotFound:
+                missing += 1
+                if p == 1 or missing > MAX_MISSING_PAGES:
+                    raise
+                continue
+            yield p, lethtml.parse_discussion_page(html)["comments"]
+            pages += 1
+            if pages >= MAX_TAIL_PAGES:
+                return
 
     def _candidate(self, t: dict, c: dict) -> str | None:
         """这条回复要不要看：Offers 帖只看楼主自己的；Megathread 只看商家和管理员的。"""

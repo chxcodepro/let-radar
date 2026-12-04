@@ -56,7 +56,10 @@ class FakeClient:
         self.calls.append(path)
         if path not in self.pages:
             raise RuntimeError(f"没准备这个页面：{path}")
-        return self.pages[path]
+        v = self.pages[path]
+        if isinstance(v, Exception):  # 模拟 404 之类
+            raise v
+        return v
 
 
 class FakeAnalyzer:

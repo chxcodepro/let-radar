@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from . import __version__, ai, autostart, stock
 from .ai import AIError, Analyzer
 from .config import TYPES
-from .paths import LET_BASE, data_dir
+from .paths import data_dir
 from .watcher import _parse_time, verdict_of
 
 log = logging.getLogger(__name__)
@@ -264,8 +264,8 @@ class Api:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
     def test_notify(self) -> dict:
-        ok = self._app.notifier.show("测试通知 · LET 优惠雷达", ["有 VPS 优惠时就会这样弹出来", "点这条通知会打开 LowEndTalk 的 Offers 版块"],
-                                     f"{LET_BASE}/categories/offers", attribution="测试")
+        ok = self._app.notifier.show("测试通知 · LET 优惠雷达", ["有 VPS 优惠时就会这样弹出来", "点这条通知会打开 LET 优惠雷达"],
+                                     attribution="测试")
         return {"ok": ok, "error": "" if ok else "通知没发出去：看看日志，也检查一下 Windows 的「通知」设置和专注助手"}
 
     # ---------- 库存

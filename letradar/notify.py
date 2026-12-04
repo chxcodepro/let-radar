@@ -1,4 +1,4 @@
-"""Windows 系统通知：点通知就在浏览器里打开原帖（由 Windows 打开，程序退出了也能点）。"""
+"""Windows 系统通知：点通知唤起程序主窗口。"""
 from __future__ import annotations
 
 import logging
@@ -27,8 +27,9 @@ def _stable_icon() -> pathlib.Path | None:
 
 
 class Notifier:
-    def __init__(self, fallback=None) -> None:
-        """fallback(title, body)：系统通知发不出来时的备用办法（托盘气泡）。"""
+    def __init__(self, on_click, fallback=None) -> None:
+        """on_click()：点击通知时唤起窗口；fallback(title, body)：备用托盘气泡。"""
+        self.on_click = on_click
         self.fallback = fallback
         self.toaster = None
         try:
@@ -42,13 +43,14 @@ class Notifier:
         except Exception as e:
             log.warning("Windows 通知初始化失败，改用托盘气泡：%s", e)
 
-    def show(self, title: str, lines: list[str], url: str | None = None, *, attribution: str | None = None) -> bool:
+    def show(self, title: str, lines: list[str], *, attribution: str | None = None) -> bool:
         lines = [x for x in lines if x][:2]
         if self.toaster is not None:
             try:
                 from windows_toasts import Toast
 
-                toast = Toast([title[:120], *[x[:200] for x in lines]], launch_action=url or None, attribution_text=attribution)
+                toast = Toast([title[:120], *[x[:200] for x in lines]], attribution_text=attribution,
+                              on_activated=lambda _: self.on_click())
                 self.toaster.show_toast(toast)
                 return True
             except Exception as e:

@@ -85,8 +85,8 @@ class FakeNotifier:
     def __init__(self) -> None:
         self.shown: list[tuple] = []
 
-    def show(self, title, lines, url=None, *, attribution=None) -> bool:
-        self.shown.append((title, lines, url, attribution))
+    def show(self, title, lines, *, attribution=None) -> bool:
+        self.shown.append((title, lines, attribution))
         return True
 
 

@@ -471,7 +471,7 @@ class Watcher(threading.Thread):
             stock = VERDICT_TEXT[ev["verdict"]] + (f"（剩 {q} 个）" if q else "")
         sub = " · ".join(x for x in (v["provider"] or p["author"], v["price"], stock) if x)
         first_line = (v["summary"] or "").splitlines()[0] if v["summary"] else ""
-        return self.notifier.show(head, [sub, first_line], p["url"], attribution=p["source"])
+        return self.notifier.show(head, [sub, first_line], attribution=p["source"])
 
     # ================================================================ 给设置窗口「测试 AI」用
     def sample_post(self) -> dict | None:

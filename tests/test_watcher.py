@@ -53,7 +53,7 @@ def test_new_thread_pushed_and_type_filter():
                                              {"id": 101, "title": "Cheap KVM VPS $10/yr", "author": "hostA", "count": 0},
                                              {"id": 100, "title": "Old", "author": "p", "count": 0}])
     w.check_once()
-    assert [x[2] for x in n.shown] == ["https://lowendtalk.com/discussion/101/x"], n.shown
+    assert [x[0] for x in n.shown] == ["Cheap KVM VPS $10/yr"], n.shown
     assert w.store.post("d102")["status"] == "deal" and not w.store.post("d102")["pushed"]  # 独服默认不推
     assert "没勾选推送" in w.store.post("d102")["note"]
     # 再跑一次不重复推送
@@ -90,7 +90,7 @@ def test_op_reply_in_offer_thread():
     assert w.store.post("c5010") is None
     assert w.store.post("c5011")["status"] == "deal" and w.store.post("c5011")["pushed"]
     assert w.store.post("c5012")["status"] == "skipped"
-    assert n.shown[0][3] == "楼主回复"
+    assert n.shown[0][2] == "楼主回复"
     # 之后按记下的最新评论 ID 增量拿：翻最后一页，只看比 5012 新的
     c.pages["/categories/offers"] = listing([{"id": 200, "title": "HostX VPS", "author": "hostx", "count": 14}])
     c.pages["/discussion/200/x/p1"] = page("HostX VPS", [comment(5000 + i, "u", "hi") for i in range(10)] + [
@@ -121,7 +121,7 @@ def test_megathread_provider_and_staff_only():
     keys = {p["key"]: p for p in w.store.recent(pushed_only=False)}
     assert keys["c8100"]["pushed"] and keys["c8101"]["pushed"]
     assert "c8102" not in keys and keys["c8103"]["status"] == "skipped"
-    assert all(x[3] == "Megathread" for x in n.shown)
+    assert all(x[2] == "Megathread" for x in n.shown)
 
 
 def test_megathread_off():

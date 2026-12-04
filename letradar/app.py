@@ -131,7 +131,7 @@ class App:
         self.client = LetClient()
         self.analyzer = Analyzer(self.cfg)
         self.tray = Tray(self.command, lambda: self.watcher.paused)
-        self.notifier = Notifier(fallback=self.tray.notify)
+        self.notifier = Notifier(on_click=self.show_window, fallback=self.tray.notify)
         self.bypass = BuiltinBypass()
         self.stock = StockChecker(self.cfg, on_slow_result=lambda key, ev: self.watcher.apply_stock(key, ev))
         self.stock.builtin = self.bypass

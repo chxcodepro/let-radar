@@ -131,7 +131,7 @@ class App:
         self.client = LetClient()
         self.analyzer = Analyzer(self.cfg)
         self.tray = Tray(self.command, lambda: self.watcher.paused)
-        self.notifier = Notifier(on_click=self.show_window, fallback=self.tray.notify)
+        self.notifier = Notifier(fallback=self.tray.notify)
         self.bypass = BuiltinBypass()
         self.stock = StockChecker(self.cfg, on_slow_result=lambda key, ev: self.watcher.apply_stock(key, ev))
         self.stock.builtin = self.bypass
@@ -145,7 +145,7 @@ class App:
                     log.info("程序换了位置，已更新开机自启的路径")
             except OSError:
                 log.exception("检查开机自启失败")
-        show = not self.cfg.ai_ready() or not (args.tray or self.cfg.get("start_minimized"))
+        show = args.show or not self.cfg.ai_ready() or not (args.tray or self.cfg.get("start_minimized"))
         self.window = webview.create_window(
             DISPLAY_NAME, url=str(WEB_DIR / "index.html"), js_api=self.api, width=1280, height=820, min_size=(900, 600),
             hidden=not show, background_color="#FAF8F3", text_select=True,
@@ -188,8 +188,8 @@ class App:
     # ---------- 窗口
     def show_window(self) -> None:
         try:
-            self.window.show()
             self.window.restore()
+            self.window.show()
         except Exception:
             log.exception("打开窗口失败")
 
@@ -250,6 +250,7 @@ def use_private_temp() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog=APP_NAME)
     parser.add_argument("--tray", action="store_true", help="启动后只缩在托盘里（开机自启用）")
+    parser.add_argument("--show", action="store_true", help="显示主窗口（点击系统通知时使用）")
     args, _ = parser.parse_known_args()
 
     inst = SingleInstance()

@@ -4,10 +4,34 @@ from __future__ import annotations
 import logging
 import pathlib
 import shutil
+import subprocess
+import sys
+import winreg
 
 from .paths import AUMID, DISPLAY_NAME, asset, data_dir, frozen
 
 log = logging.getLogger(__name__)
+PROTOCOL = "letradar"
+
+
+def _register_protocol() -> None:
+    """Windows 自己启动程序，不依赖 Toast 对象的临时回调。"""
+    if frozen():
+        command = [sys.executable, "--show"]
+    else:
+        interpreter = pathlib.Path(sys.executable)
+        windowed = interpreter.with_name("pythonw.exe")
+        if windowed.is_file():
+            interpreter = windowed
+        entry = pathlib.Path(__file__).resolve().parent.parent / "run.pyw"
+        command = [str(interpreter), str(entry), "--show"]
+    # 这个协议只有「显示程序」一种操作，不把通知 URL 拼进启动命令。
+    path = rf"Software\Classes\{PROTOCOL}"
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f"URL:{DISPLAY_NAME}")
+        winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path + r"\shell\open\command") as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, subprocess.list2cmdline(command))
 
 
 def _stable_icon() -> pathlib.Path | None:
@@ -27,9 +51,8 @@ def _stable_icon() -> pathlib.Path | None:
 
 
 class Notifier:
-    def __init__(self, on_click, fallback=None) -> None:
-        """on_click()：点击通知时唤起窗口；fallback(title, body)：备用托盘气泡。"""
-        self.on_click = on_click
+    def __init__(self, fallback=None) -> None:
+        """fallback(title, body)：备用托盘气泡。"""
         self.fallback = fallback
         self.toaster = None
         try:
@@ -39,6 +62,7 @@ class Notifier:
             icon = _stable_icon()
             # 在当前用户下登记应用名和图标，通知上显示「LET 优惠雷达」而不是 Python
             register_hkey(AUMID, DISPLAY_NAME, icon)
+            _register_protocol()
             self.toaster = InteractableWindowsToaster(DISPLAY_NAME, AUMID)
         except Exception as e:
             log.warning("Windows 通知初始化失败，改用托盘气泡：%s", e)
@@ -50,7 +74,7 @@ class Notifier:
                 from windows_toasts import Toast
 
                 toast = Toast([title[:120], *[x[:200] for x in lines]], attribution_text=attribution,
-                              on_activated=lambda _: self.on_click())
+                              launch_action=f"{PROTOCOL}://show")
                 self.toaster.show_toast(toast)
                 return True
             except Exception as e:

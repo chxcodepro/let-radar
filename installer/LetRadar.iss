@@ -71,6 +71,7 @@ Type: filesandordirs; Name: "{app}\data\tmp"
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  NotifyProtocolKey = 'Software\Classes\letradar';
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
@@ -83,6 +84,11 @@ begin
     if RegQueryStringValue(HKCU, RunKey, 'LetRadar', Cmd) then
       if Pos(Lowercase(AppDir + '\{#MyAppExe}'), Lowercase(Cmd)) > 0 then
         RegDeleteValue(HKCU, RunKey, 'LetRadar');
+    { 只清理指向本安装目录的通知协议，保留其它位置便携版注册的入口 }
+    if RegQueryStringValue(HKCU, NotifyProtocolKey + '\shell\open\command', '', Cmd) then
+      if (Lowercase(Cmd) = Lowercase('"' + AppDir + '\{#MyAppExe}" --show')) or
+         (Lowercase(Cmd) = Lowercase(AppDir + '\{#MyAppExe} --show')) then
+        RegDeleteKeyIncludingSubkeys(HKCU, NotifyProtocolKey);
   end;
   if CurUninstallStep = usPostUninstall then
   begin

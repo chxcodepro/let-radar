@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 from . import lethtml
-from .ai import AIError, Analyzer, should_push
+from .ai import AIError, AIQuotaError, Analyzer, is_quota_error, should_push
 from .config import Config
 from .fetch import Blocked, LetClient, NeedLogin, NotFound, Unreachable
 from .paths import LET_BASE
@@ -38,6 +38,7 @@ MAX_TAIL_PAGES = 3
 MAX_MISSING_PAGES = 2  # 评论被删过时，按评论数算出的最后几页可能不存在（404），最多往前退这么多页
 MAX_BUMPED_PER_CHECK = 40  # 长时间关机后再开，一次最多补看这么多个被顶上来的老帖
 CLOCK_SLACK = timedelta(minutes=2)  # 论坛和本机的时钟差
+QUOTA_RETRY_SEC = 5 * 60
 
 
 def _parse_time(s: str | None) -> datetime | None:
@@ -57,9 +58,13 @@ class Watcher(threading.Thread):
         self.stock = stock  # StockChecker；没给就不查库存（测试里也用假的）
         self.emit = emit or (lambda *a, **k: None)
         self.wake = threading.Event()
+        self.retry_ai = threading.Event()
+        self._probe_index = 0
         self.stopping = threading.Event()
         self.paused = False
-        self.status = {"state": "starting", "error": "", "warn": "", "last_check": None, "next_check": None}
+        self.status = {"state": "starting", "error": "", "warn": "", "last_check": None, "next_check": None,
+                       "quota_retry_at": float(store.meta("quota_retry_at") or 0)}
+        self._restore_quota_errors()
 
     # ================================================================ 循环
     def run(self) -> None:
@@ -77,6 +82,7 @@ class Watcher(threading.Thread):
             self.wake.clear()
 
     def check_now(self) -> None:
+        self.retry_ai.set()  # 手动检查、保存设置时不用等额度重试间隔
         self.wake.set()
 
     def set_interval(self, sec: int) -> None:
@@ -231,8 +237,8 @@ class Watcher(threading.Thread):
                   body=op.get("extract_md") or "", need_price=False)
         return not self._too_old(op.get("created_at"))
 
-    def _too_old(self, created_at: str | None) -> bool:
-        t = _parse_time(created_at)
+    def _too_old(self, created_at: str | None, found_at: str | None = None) -> bool:
+        t = _parse_time(created_at) or _parse_time(found_at)
         return bool(t and t < datetime.now(timezone.utc) - timedelta(hours=float(self.cfg.get("max_age_hours") or 24)))
 
     def _new_comments(self, t: dict, cnt: int) -> None:
@@ -364,25 +370,74 @@ class Watcher(threading.Thread):
             self.emit("found", key)
 
     # ================================================================ AI 判断 + 推送
+    def _restore_quota_errors(self) -> None:
+        """旧版本把额度不足当成单帖失败。只恢复时效内、未推送的记录，保留原发布时间。"""
+        rows = self.store.q("SELECT key, created_at, found_at, note FROM posts "
+                            "WHERE status IN ('error','pending') AND pushed=0 AND note LIKE 'AI 接口%HTTP %'")
+        restored = 0
+        for p in rows:
+            match = re.search(r"HTTP (\d{3})\b", p["note"])
+            if match and is_quota_error(int(match[1]), p["note"]) and not self._too_old(p["created_at"], p["found_at"]):
+                self.store.requeue(p["key"])
+                restored += 1
+        if restored:
+            log.info("已将 %d 条因 AI 额度不足而失败的记录放回待分析队列", restored)
+
+    def _defer_analysis(self) -> None:
+        retry_at = time.time() + QUOTA_RETRY_SEC
+        self.store.set_meta("quota_retry_at", retry_at)
+        self.status["quota_retry_at"] = retry_at
+
+    def _wait_for_quota(self) -> None:
+        self._defer_analysis()
+        self.status["warn"] = ""
+        log.warning("AI 额度不足，继续抓帖，%d 分钟后再尝试分析", QUOTA_RETRY_SEC // 60)
+        if not self.store.meta("quota_notified"):
+            sent = self.notifier.show("AI 额度不足，优惠分析暂停", [
+                "仍在监控论坛，额度恢复后会自动补分析时限内的帖子。",
+                "请补充额度或更换 AI 接口，然后点「立即检查」。"])
+            if sent:
+                self.store.set_meta("quota_notified", 1)
+
     def analyze_pending(self) -> None:
-        if not self.store.pending(1):
-            self.status["warn"] = ""
+        force = self.retry_ai.is_set()
+        self.retry_ai.clear()
+        max_age = float(self.cfg.get("max_age_hours") or 24)
+        if self.status["quota_retry_at"]:
+            # 等待期间也要清理过期项，避免显示虚高的积压数量。
+            self.store.expire_pending(max_age)
+            if not force and time.time() < self.status["quota_retry_at"]:
+                return
+        self.status["warn"] = ""
+        pending = self.store.pending(30)
+        if not pending:
             return
         if not self.analyzer.configured():
             self.status["warn"] = "还没填 AI 设置：新帖先攒着，填好后自动分析"
             return
-        self.status["warn"] = ""
-        max_age = float(self.cfg.get("max_age_hours") or 24)
-        for p in self.store.pending(30):
+        if self._probe_index:
+            # 有些帖子始终无法让 AI 返回有效结果，换一条确认恢复，避免卡住整批。
+            i = self._probe_index % len(pending)
+            pending = pending[i:] + pending[:i]
+        for p in pending:
             if self.stopping.is_set():
                 return
-            created = _parse_time(p["created_at"])
-            if created and created < datetime.now(timezone.utc) - timedelta(hours=max_age):
+            if self._too_old(p["created_at"], p["found_at"]):
                 self.store.set_result(p["key"], status="stale", note=f"发布超过 {max_age:g} 小时，不推送")
                 continue
             try:
                 v = self.analyzer.analyze(title=p["title"] or "", body=p["body"] or "", author=p["author"] or "", source=p["source"] or "")
+            except AIQuotaError:
+                self._wait_for_quota()
+                return  # 所有帖子共用一个接口，留在队列里，下一次只用首条试探
             except AIError as e:
+                if self.status["quota_retry_at"]:
+                    # 探测时网络或配置也可能出错。不能因此把整个积压队列重试到放弃。
+                    self._defer_analysis()
+                    self._probe_index += 1
+                    self.status["warn"] = "重试失败，请检查 AI 接口设置。" if e.fatal else "重试失败，稍后再试。"
+                    log.warning("AI 额度恢复检查失败：%s", e)
+                    return
                 tries = self.store.bump_tries(p["key"], str(e))
                 if tries >= 3:
                     self.store.set_result(p["key"], status="error", note=str(e))
@@ -392,6 +447,12 @@ class Watcher(threading.Thread):
                 if e.fatal:
                     return  # Key / 地址不对：别的也会失败，等用户改设置
                 continue
+            if self.status["quota_retry_at"]:
+                self.store.x("DELETE FROM meta WHERE k IN ('quota_retry_at','quota_notified')")
+                self.status["quota_retry_at"] = 0
+                self._probe_index = 0
+                log.info("AI 分析已恢复，继续处理待分析的帖子")
+                self.emit("status")
             push = should_push(v, self.cfg.get("push_types") or [])
             note = v["reason"] if not push else ""
             if v["is_deal"] and not push:
@@ -402,8 +463,13 @@ class Watcher(threading.Thread):
                 ev = self._quick_stock(p["key"], links, v.get("plan") or "")
                 if push and ev["verdict"] == "out":
                     push, note = False, f"已售罄，没推送：{ev['reason']}（补货了会自动再推）"
-            pushed = False
-            if push:
+            pushed = bool(p["pushed"])
+            if push and self._too_old(p["created_at"], p["found_at"]):
+                self.store.set_result(p["key"], status="stale", note=f"发布超过 {max_age:g} 小时，不推送",
+                                      verdict=v, pushed=pushed)
+                self.emit("analyzed", p["key"])
+                continue
+            if push and not pushed:
                 pushed = self.push(p, v, ev)
             self.store.set_result(p["key"], status="deal" if v["is_deal"] else "not", note=note, verdict=v, pushed=pushed)
             if ev is not None and self.stock.needs_bypass(ev):
@@ -435,7 +501,7 @@ class Watcher(threading.Thread):
         self.store.set_stock(key, ev["verdict"], qty=qty_of(ev), note=ev.get("reason") or "", url=ev.get("url") or "")
         v = verdict_of(p)
         if (p["status"] == "deal" and not p["pushed"] and prev == "out" and ev["verdict"] in ("in", "maybe")
-                and should_push(v, self.cfg.get("push_types") or []) and not self._too_old(p["created_at"])):
+                and should_push(v, self.cfg.get("push_types") or []) and not self._too_old(p["created_at"], p["found_at"])):
             if self.push(p, v, ev, restock=True):
                 self.store.set_pushed(key, "补货了，已推送")
                 log.info("%s 补货了，已推送", key)

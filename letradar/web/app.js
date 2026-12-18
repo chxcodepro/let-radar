@@ -55,6 +55,11 @@ document.addEventListener("DOMContentLoaded", () => setTimeout(ready, 50));
 
 function bind() {
   $$("[data-view]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  $("#monWarn").addEventListener("click", (e) => {
+    if (!e.target.closest('[data-go="settings"]')) return;
+    if (ui.view === "settings") $("#f-url")?.focus();
+    else setView("settings");
+  });
   $("#checkBtn").addEventListener("click", async () => {
     $("#checkBtn").disabled = true;
     $("#checkBtn").textContent = "检查中…";
@@ -125,12 +130,14 @@ function renderStatus(st) {
   const dot = $("#statusDot"), text = $("#statusText");
   const btn = $("#checkBtn");
   const checking = st.state === "checking";
+  const quota = st.ai_ready && st.quota_retry_at;
   btn.disabled = checking || st.paused;
   btn.textContent = checking ? "检查中…" : "立即检查";
   let cls = "", label;
   if (st.paused) { cls = "off"; label = "已暂停"; }
-  else if (checking) { cls = "warn"; label = "正在检查…"; }
   else if (st.error) { cls = "bad"; label = "出错了，会自动重试"; }
+  else if (quota) { cls = "warn"; label = "AI 分析暂停"; }
+  else if (checking) { cls = "warn"; label = "正在检查…"; }
   else if (st.state === "starting") { cls = "off"; label = "启动中"; }
   else label = "监控中";
   if (st.last_check && !checking) label += ` · 上次检查 ${hms(st.last_check)}`;
@@ -138,10 +145,11 @@ function renderStatus(st) {
   text.textContent = label;
 
   const mon = $("#mon");
-  mon.className = "mon" + (st.paused ? " paused" : checking ? " checking" : st.error ? " error" : "");
-  const ic = st.paused ? "pause" : st.error ? "alert" : checking ? "dash" : "check";
+  mon.className = "mon" + (st.paused ? " paused" : st.error ? " error" : quota ? " quota" : checking ? " checking" : "");
+  const ic = st.paused ? "pause" : st.error || quota ? "alert" : checking ? "dash" : "check";
   $("#monIcon").innerHTML = `<use href="img/icons.svg#i-${ic}"/>`;
-  $("#monTitle").textContent = st.paused ? "已暂停" : st.error ? "检查出错" : checking ? "正在检查" : st.baseline_done ? "监控正常" : "正在启动";
+  $("#monTitle").textContent = st.paused ? "已暂停" : st.error ? "检查出错" : quota ? "AI 额度不足" :
+    checking ? "正在检查" : st.baseline_done ? "监控正常" : "正在启动";
   $("#cSeen").textContent = st.today.seen;
   $("#cAi").textContent = st.today.analyzed;
   $("#cPush").textContent = st.today.pushed;
@@ -169,6 +177,11 @@ function renderStatus(st) {
   let html = "", bad = false;
   if (!st.ai_ready) {
     html = `<span class="dot"></span><span>还没填 AI 设置，新帖先攒着</span><button class="btn btn-coral act" data-go="settings">去设置</button>`;
+  } else if (quota) {
+    const queue = st.pending ? `${st.pending} 条待分析，额度恢复后自动补分析。` : "有新内容时会自动重试。";
+    const detail = st.paused ? "AI 额度不足，继续监控后会重试。" :
+      st.error ? `${esc(st.error)}<br>AI 额度不足。` : esc(st.warn || "论坛监控仍在运行。");
+    html = `<span>${detail}<br>${queue}</span><button class="btn btn-coral act" data-go="settings">去设置</button>`;
   } else if (st.error) {
     bad = true;
     html = `<span class="dot"></span><span>${esc(st.error)}</span>`;
@@ -179,10 +192,8 @@ function renderStatus(st) {
     html = `<span class="dot"></span><span>${esc(st.warn)}</span>`;
   }
   warn.hidden = !html;
-  warn.className = "mon-warn" + (bad ? " bad" : "");
-  warn.innerHTML = html;
-  const go = $("[data-go]", warn);
-  if (go) go.addEventListener("click", () => setView("settings"));
+  warn.className = "mon-warn" + (bad ? " bad" : quota ? " quota" : "");
+  if (warn.innerHTML !== html) warn.innerHTML = html;
   if (!ui.settings) api.settings().then((v) => { ui.settings = v; });
   countdown();
 }

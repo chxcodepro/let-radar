@@ -176,7 +176,10 @@ class App:
 
     def _update_tooltip(self) -> None:
         st = self.watcher.status
-        text = f"{DISPLAY_NAME} · " + ("已暂停" if self.watcher.paused else {"checking": "正在检查", "error": "出错了，会自动重试"}.get(st["state"], "监控中"))
+        state = {"checking": "正在检查", "error": "出错了，会自动重试"}.get(st["state"], "监控中")
+        if st.get("quota_retry_at") and self.cfg.ai_ready():
+            state = "AI 额度不足，等待恢复"
+        text = f"{DISPLAY_NAME} · " + ("已暂停" if self.watcher.paused else state)
         if text != self._tooltip:
             self._tooltip = text
             self.tray.set_tooltip(text)

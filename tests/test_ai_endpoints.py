@@ -48,6 +48,8 @@ class _Srv(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         if body.get("model") == "nope":
             return self._send(404, {"error": "model not found"})
+        if body.get("model") == "empty-account":
+            return self._send(402, {"error": {"type": "quota_exceeded", "message": "You exceeded your current quota"}})
         if _Srv.strict and "max_tokens" in body:
             return self._send(400, {"error": {"message": "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}})
         self._send(200, {"model": body["model"], "choices": [{"message": {"content": "OK"}}]})
@@ -90,6 +92,27 @@ def test_ping_and_param_fallback(srv):
     assert "max_completion_tokens" in _Srv.seen[-1] and "max_tokens" not in _Srv.seen[-1]
     with pytest.raises(AIError, match="模型名"):
         ping(srv, "good", "nope")
+
+
+def test_quota_response_reaches_windows_toast_without_opening_a_link(srv, tmp_path):
+    from types import SimpleNamespace
+    from letradar.ai import Analyzer
+    from letradar.notify import Notifier
+    from tests.fakes import ago
+    from tests.test_watcher import make
+
+    w, _, _, _ = make(tmp_path, [])
+    w.cfg.update({"ai_base_url": srv, "ai_api_key": "good", "ai_model": "empty-account"})
+    w.analyzer = Analyzer(w.cfg)
+    w.store.add_post({"key": "d1", "status": "pending", "body": "VPS $5", "created_at": ago()})
+    sent = []
+    w.notifier = Notifier.__new__(Notifier)
+    w.notifier.toaster = SimpleNamespace(show_toast=sent.append)
+    w.notifier.fallback = None
+    w.check_once()
+    w.check_once()
+    assert len(_Srv.seen) == len(sent) == 1 and sent[0].launch_action == "letradar://show"
+    assert w.store.post("d1")["status"] == "pending" and w.status["quota_retry_at"]
 
 
 @pytest.mark.parametrize("price, want", [

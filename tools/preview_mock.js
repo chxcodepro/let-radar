@@ -90,6 +90,11 @@
   const excluded = posts.filter((p) => p.why);
   const views = { deals: posts.filter((p) => p.status === "deal"), excluded, filtered: excluded, pushed: posts.filter((p) => p.pushed), all: posts };
   let paused = false;
+  let quota = q.has("quota"), recovered = false;
+  function retryQuota() {
+    if (quota) { quota = false; recovered = true; }
+    return true;
+  }
   const settings = { ai_base_url: "https://api.deepseek.com/v1", ai_api_key: "<YOUR_AI_API_KEY>", ai_model: "deepseek-chat",
     push_types: ["VPS", "NAT VPS", "存储 VPS", "VDS"], types: ["VPS", "NAT VPS", "存储 VPS", "VDS", "独立服务器", "虚拟主机", "其他"],
     watch_replies: true, watch_megathread: true, interval_sec: 90, max_age_hours: 24, autostart: false, start_minimized: true,
@@ -114,15 +119,16 @@
     return s.reverse();
   };
   const api = {
-    state: async () => ({ version: 1, app_version: "2.0.0", paused, state: "ok", error: "", warn: empty ? "" : "连不上 AI 接口：Timeout",
+    state: async () => ({ version: recovered ? 2 : 1, app_version: "2.0.0", paused, state: "ok", error: "",
+      quota_retry_at: quota ? now / 1000 + 300 : 0, warn: empty || quota || recovered ? "" : "连不上 AI 接口：Timeout",
       last_check: now / 1000 - 32, next_check: now / 1000 + 58, now: Date.now() / 1000, ai_ready: !q.has("noai"), ai_model: "deepseek-chat",
       baseline_done: true, threads: 101, mega: ["[MEGATHREAD + FLASH SALE] Black Friday / Cyber Monday 2026"],
       today: empty ? { seen: 0, analyzed: 0, pushed: 0 } : { seen: 47, analyzed: 18, pushed: 6 }, day: { seen: 63, analyzed: 22, pushed: 7 },
-      pending: empty ? 0 : 1, filtered_24h: empty ? 0 : 29, interval_sec: settings.interval_sec }),
+      pending: empty || recovered ? 0 : quota ? 8 : 1, filtered_24h: empty ? 0 : 29, interval_sec: settings.interval_sec }),
     posts: async (view, qq) => (views[view] || posts).filter((p) => !qq || JSON.stringify(p).toLowerCase().includes(String(qq).toLowerCase())),
     post: async (key) => { const p = posts.find((x) => x.key === key); return p && Object.assign({}, p, { timeline: timeline(p) }); },
     settings: async () => settings,
-    save_settings: async (v) => { Object.assign(settings, v); return { ok: true, settings }; },
+    save_settings: async (v) => { Object.assign(settings, v); retryQuota(); return { ok: true, settings }; },
     ai_url: async (u) => {
       let b = (u || "").trim();
       if (!b) return { base: "", chat: "" };
@@ -138,7 +144,7 @@
     set_interval: async (sec) => { settings.interval_sec = sec; return { ok: true, interval_sec: sec }; },
     test_ai: async () => ({ ok: true, sample: { title: posts[0]?.title || "", url: "" }, verdict: { is_deal: true, types: ["VPS"], headline: "1核1G EPYC VPS 年付 $12", price: "$12/年", summary: "", reason: "有价格" } }),
     test_notify: async () => ({ ok: true }),
-    check_now: async () => true, toggle_pause: async () => (paused = !paused), reanalyze: async () => true,
+    check_now: async () => retryQuota(), toggle_pause: async () => (paused = !paused), reanalyze: async () => true,
     open_url: async (u) => { console.log("open", u); return true; }, open_data_dir: async () => true,
     logs: async () => ["12-02 14:32:05 INFO letradar.watcher: d224384 $12/Year EPYC VPS → 优惠，已推送", "12-02 14:31:40 WARNING letradar.watcher: AI 分析 c4992950 失败：连不上 AI 接口：Timeout"],
     hide: async () => true,

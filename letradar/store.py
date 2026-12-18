@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .paths import data_dir
 
@@ -97,6 +97,12 @@ class Store:
 
     def pending(self, limit: int = 20) -> list[dict]:
         return self.q("SELECT * FROM posts WHERE status='pending' ORDER BY created_at LIMIT ?", (limit,))
+
+    def expire_pending(self, max_age: float) -> None:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age)
+        self.x("""UPDATE posts SET status='stale', note=?, analyzed_at=? WHERE status='pending'
+                  AND COALESCE(julianday(created_at), julianday(found_at)) < julianday(?)""",
+               (f"发布超过 {max_age:g} 小时，不推送", now_iso(), cutoff.isoformat()))
 
     def set_result(self, key: str, *, status: str, note: str = "", verdict: dict | None = None, pushed: bool = False) -> None:
         self.x("UPDATE posts SET status=?, note=?, verdict=?, pushed=?, analyzed_at=? WHERE key=?",

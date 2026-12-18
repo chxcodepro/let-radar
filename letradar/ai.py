@@ -38,6 +38,18 @@ class AIError(Exception):
         self.fatal = fatal  # Key 不对、地址不对这类：别的帖子也会失败，先停下等用户改设置
 
 
+class AIQuotaError(AIError):
+    """余额或账户额度不足，等待恢复，不消耗单条帖子的重试次数。"""
+
+
+def is_quota_error(status: int, text: str) -> bool:
+    # 429 也可能只是请求过快。只认明确的账户额度、余额错误。
+    return status == 402 or bool(re.search(
+        r"\b(?:insufficient_quota|quota_exceeded|insufficient_balance|billing_hard_limit_reached)\b"
+        r"|exceeded your current quota|insufficient (?:account )?balance|credit balance is too low"
+        r"|余额不足|账户额度不足|可用额度不足|额度已用尽", text, re.I))
+
+
 def parse_json(text: str) -> dict:
     """模型有时会包一层 ```json、或先输出思考过程：取第一个 { 到最后一个 }。"""
     text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
@@ -155,6 +167,8 @@ def _headers(key: str) -> dict:
 
 def _check(r, url: str) -> None:
     """HTTP 出错 → AIError（中文说明）。fatal=True 表示设置有问题，别的请求也会失败。"""
+    if r.status_code >= 400 and is_quota_error(r.status_code, r.text):
+        raise AIQuotaError(f"AI 额度不足（HTTP {r.status_code}），请补充额度或更换接口")
     if r.status_code in (401, 403):
         raise AIError(f"AI 接口拒绝了（HTTP {r.status_code}），检查 API Key：{r.text[:150]}", fatal=True)
     if r.status_code == 404:

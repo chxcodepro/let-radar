@@ -13,13 +13,38 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("LETRADAR_HOME", tempfile.mkdtemp(prefix="letradar-test-"))
 
-from letradar.ai import AIError, Analyzer  # noqa: E402
+from letradar.ai import AIError, AIQuotaError, Analyzer, _check  # noqa: E402
 from letradar.fetch import LetClient, NotFound, Unreachable  # noqa: E402
 
 
 class _Resp:
     def __init__(self, code, text="ok", url="https://lowendtalk.com/x"):
         self.status_code, self.text, self.url = code, text, url
+
+
+@pytest.mark.parametrize("status, text", [
+    (402, '{"error":{"message":"You exceeded your current quota","type":"quota_exceeded"}}'),
+    (402, "Payment required"),
+    (429, '{"error":{"code":"insufficient_quota"}}'),
+    (403, '{"error":{"type":"quota_exceeded"}}'),
+    (400, "账户余额不足"),
+])
+def test_ai_quota_error_has_safe_message(status, text):
+    with pytest.raises(AIQuotaError, match="额度不足") as exc:
+        _check(_Resp(status, text + " private"), "http://localhost")
+    assert "private" not in str(exc.value)
+
+
+@pytest.mark.parametrize("status, text", [
+    (429, '{"error":{"code":"rate_limit_exceeded","message":"Requests per minute exceeded"}}'),
+    (429, "Quota exceeded for requests per minute"),
+    (401, "Invalid API key"),
+    (400, "超过输出额度"),
+])
+def test_rate_limit_and_other_errors_are_not_quota(status, text):
+    with pytest.raises(AIError) as exc:
+        _check(_Resp(status, text), "http://localhost")
+    assert not isinstance(exc.value, AIQuotaError)
 
 
 class _CurlErr(Exception):
